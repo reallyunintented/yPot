@@ -42,6 +42,9 @@ contract yPot is ReentrancyGuard, Ownable2Step, Pausable {
     /// Product policy: 180 days. Prevents indefinite capital lock after market close.
     uint256 private constant MAX_RESOLUTION_DELAY = 180 days;
     uint256 private constant CONFIRM_TIMEOUT = 48 hours;
+    /// @dev Longest extra wait a pause can add before an unconfirmed report expires,
+    /// so an abandoned pause cannot lock a market forever.
+    uint256 private constant MAX_PAUSE_EXTENSION = 30 days;
 
     // Fees & Bonds
     uint256 private constant MAX_CREATE_FEE = 1000e6;
@@ -57,8 +60,8 @@ contract yPot is ReentrancyGuard, Ownable2Step, Pausable {
     uint256 private constant CREATE_RESERVE_BPS = 1000; // 10% of create fee
     uint256 private constant REFERRAL_BPS = 1000; // 10% of treasury portion
     // Loser-bond rake on challenged dispute settlement.
-    // Guardrail: with current defaults (minReportBond=100 USDC, bounty=2 USDC),
-    // DISPUTE_RAKE_BPS must stay above 200 bps to keep self-dispute bounty farming negative EV.
+    // Guardrail: `_allocateCreateFee` caps the bounty at the rake on the smallest bond,
+    // so disputing your own report never earns more than it costs, whatever the fee is.
     uint256 private constant DISPUTE_RAKE_BPS = 500; // 5% of loser bond
 
     // Rounding reserve: only used to top up tiny shortfalls caused by ERC4626 rounding drift.
@@ -124,7 +127,7 @@ contract yPot is ReentrancyGuard, Ownable2Step, Pausable {
     mapping(address => bool) public oracles;
     mapping(address => uint64) public oracleAddedAt;
     uint256 public oracleN;
-    uint256 public confirms = 2;
+    uint256 public confirms;
     uint256 public counter = 1;
 
     /// @notice Number of markets currently in ST_UMA_PENDING state.
@@ -132,6 +135,9 @@ contract yPot is ReentrancyGuard, Ownable2Step, Pausable {
 
     /// @notice Number of markets currently in ST_APPEALABLE state (appeal window open, UMA not yet triggered).
     uint256 public umaAppealableCount;
+
+    /// @notice When the last pause ended (0 if never paused).
+    uint64 public unpausedAt;
 
     uint256 public accountedShares;
 
@@ -285,7 +291,7 @@ contract yPot is ReentrancyGuard, Ownable2Step, Pausable {
                 ++i;
             }
         }
-        if (oracleN < confirms) revert E1();
+        confirms = oracleN / 2 + 1; // strict majority
     }
 
     /// @notice Accepts ETH transfers and emits an accounting event.
@@ -880,6 +886,8 @@ contract yPot is ReentrancyGuard, Ownable2Step, Pausable {
     }
 
     /// @notice Cancels reported market if confirmation threshold was not met in time.
+    /// @dev Confirming is impossible while paused, so confirmers get the full
+    ///      CONFIRM_TIMEOUT after a pause ends. Total extra wait: MAX_PAUSE_EXTENSION.
     /// @param id Market identifier.
     function expireUnconfirmedReport(uint256 id) external nonReentrant {
         Mkt storage m = _m[id];
@@ -891,7 +899,10 @@ contract yPot is ReentrancyGuard, Ownable2Step, Pausable {
         if (reportedAt == 0) revert E2();
         uint256 required = YPotLib.requiredConfirm(m.tot, uint256(m.report.confirmBpsSnapshot));
         if (m.confirmTot >= required) revert E2();
-        if (block.timestamp <= reportedAt + CHALLENGE_WINDOW + CONFIRM_TIMEOUT) revert E2();
+        uint256 expiry = reportedAt + CHALLENGE_WINDOW + CONFIRM_TIMEOUT;
+        uint256 latestExpiry = expiry + MAX_PAUSE_EXTENSION;
+        expiry = paused() ? latestExpiry : Math.min(Math.max(expiry, unpausedAt + CONFIRM_TIMEOUT), latestExpiry);
+        if (block.timestamp <= expiry) revert E2();
 
         uint256 b = m.report.bond;
         address r = m.report.reporter;
@@ -1335,6 +1346,8 @@ contract yPot is ReentrancyGuard, Ownable2Step, Pausable {
 
         if (a && !oracles[o]) {
             if (oracleN >= MAX_ORACLES) revert E1();
+            // Raise `confirms` first if it would no longer be a strict majority.
+            if (confirms <= (oracleN + 1) / 2) revert E1();
             oracleAddedAt[o] = uint64(block.timestamp);
             unchecked {
                 ++oracleN;
@@ -1419,6 +1432,7 @@ contract yPot is ReentrancyGuard, Ownable2Step, Pausable {
     /// @notice Unpauses protocol actions guarded by `whenNotPaused`.
     function unpause() external onlyOwner {
         _unpause();
+        unpausedAt = uint64(block.timestamp);
     }
 
     /// @notice Sends all native ETH balance to recipient.
@@ -1596,7 +1610,9 @@ contract yPot is ReentrancyGuard, Ownable2Step, Pausable {
         view
         returns (uint256 reporterBounty, uint256 reserveFunding, uint256 treasuryFunding)
     {
-        reporterBounty = Math.mulDiv(amount, CREATE_REPORTER_BOUNTY_BPS, BPS);
+        reporterBounty = Math.min(
+            Math.mulDiv(amount, CREATE_REPORTER_BOUNTY_BPS, BPS), Math.mulDiv(minReportBond, DISPUTE_RAKE_BPS, BPS)
+        );
         reserveFunding = Math.mulDiv(amount, CREATE_RESERVE_BPS, BPS);
 
         uint256 capacity = reserveAssets < RESERVE_TARGET_ASSETS ? RESERVE_TARGET_ASSETS - reserveAssets : 0;

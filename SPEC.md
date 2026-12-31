@@ -109,9 +109,9 @@ Effects:
 - creates new market id (monotonic counter; starts at 1)
 - initializes share arrays of length `outcomes + 1` with index 0 unused
 - charges `fee` (if nonzero) and allocates:
-  - 20% -> per-market `reporterBountyEscrow`
-  - 10% -> reserve (capped by reserve target; overflow -> treasury)
-  - remainder -> treasury
+  - 20% -> per-market `reporterBountyEscrow`, capped at the dispute rake on the minimum bond (5 USDC) so disputing your own report never pays
+  - 10% -> reserve (capped by reserve target)
+  - remainder, including anything above those caps -> treasury
 
 ## Betting (`bet`)
 
@@ -198,6 +198,7 @@ Effects:
 Important liveness nuance:
 - `confirmReport()` has no cutoff tied to the challenge window. Confirmations may still be added after `CHALLENGE_WINDOW` so long as the market remains unchallenged in `ST_REPORTED`.
 - `expireUnconfirmedReport()` is permissionless after `reportedAt + CHALLENGE_WINDOW + CONFIRM_TIMEOUT` if the market is still below the threshold. This makes under-confirmed reports cancellable, but not automatically cancelled.
+- Because `confirmReport()` is blocked while `yPot` is paused, expiry is blocked too, and confirmers get at least `CONFIRM_TIMEOUT` after the pause ends. Pauses can delay expiry by at most 30 days in total (`MAX_PAUSE_EXTENSION`).
 
 `withdrawConfirmBond`:
 - redeems the caller’s confirmation shares back to assets, subject to `minOut`
@@ -316,4 +317,4 @@ In `yPot`, `pause` prevents:
 - `confirmReport`
 - `fundReserve`
 
-Resolution, finalization, withdrawals, and claims remain available while paused.
+`expireUnconfirmedReport` is also delayed by a pause (see "Important liveness nuance" above). Other resolution steps, finalization, withdrawals, and claims remain available while paused.
