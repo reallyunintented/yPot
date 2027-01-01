@@ -185,14 +185,15 @@ This implementation additionally requires an appeal bond based on principal:
 * If UMA overturns the committee winner: the appeal bond is refunded to the appellant.
 * If UMA upholds the committee winner: the appeal bond is sent to `treasury`.
 * If UMA stalls past the stale timeout: `expireUmaAppeal()` falls back to the committee winner and refunds the appeal bond.
+* UMA's fee comes on top: the appellant pays `umaOracle.escalationCost()` (500 USDC at the time of writing) and gets half back when UMA answers, whoever wins. Appeals on small markets can therefore cost more than they are worth.
 
 ---
 
 ### UMA ancillary data (what UMA voters see)
 
-This implementation encodes a human-readable ancillary string that includes the market description (`desc`) and relevant metadata. Note: `yPot.create()` rejects `|` in `desc`, so UMA “separator” pipes are unambiguous in the current implementation.
+`yPotUma.ancillaryData(id)` returns the exact question: JSON in UMA's `MULTIPLE_CHOICE_QUERY` format, with the market description and one option per outcome.
 
-See `docs/UMA_ANCILLARY.md` for the exact format and recommended parsing strategy.
+See `docs/UMA_ANCILLARY.md` for the format.
 
 ---
 

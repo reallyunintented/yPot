@@ -54,7 +54,8 @@ Path:
 
 Outcome:
 - market falls back to the committee winner via `umaResolve()`
-- appeal bond is refunded
+- appeal bond is refunded, and reporter and challenger each get their bond back
+- UMA's fee stays with UMA until it answers; then anyone can call `reclaimUmaFee()` to return half of it to the appellant
 - the market is delayed, not cancelled
 
 Why it matters:

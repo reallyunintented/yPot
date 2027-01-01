@@ -41,7 +41,7 @@ Roles:
 
 - `yPot` has a one-shot `setUmaModule` to enable an external UMA module.
 - `yPotUma` implements UMA appeal lifecycle and interacts with `yPot` via UMA hook methods and views.
-- The adapter provides a thin compatibility layer for different UMA OO deployments.
+- The adapter requests, proposes and disputes on UMA's Optimistic Oracle V2 in one call, which sends the question straight to a UMA vote.
 
 ## Constants (Key)
 
@@ -258,7 +258,7 @@ rake = loserBond * DISPUTE_RAKE_BPS / BPS
 ```
 - `rake` is sent to treasury, remainder of both bonds to the winner.
 
-UMA paths use analogous rules via `yPotUma` when distributing recovered bonds.
+UMA paths use the same rules via `yPotUma`, which holds both bonds during the vote. If UMA gives no usable answer, each side gets its own bond back.
 
 ## Claims (`claim`, `batchClaim`)
 

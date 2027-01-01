@@ -11,10 +11,9 @@ import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
 import {YPotLib} from "./yPotLib.sol";
 
 interface IUmaOptimisticOracleAdapter {
-    function requestAndProposeWithBond(uint256 ts, bytes memory ancillary, int256 proposedPrice, uint256 bond) external;
-    function dispute(uint256 ts, bytes memory ancillary) external;
-    function settle(uint256 ts, bytes memory ancillary) external returns (int256 price);
-    function withdrawAllTo(uint256 ts, bytes memory ancillary, address to) external returns (uint256 recovered);
+    function escalationCost() external view returns (uint256);
+    function escalate(uint256 ts, bytes memory ancillary, int256 proposedPrice) external;
+    function settle(uint256 ts, bytes memory ancillary) external returns (int256 price, uint256 refund);
 }
 
 interface IyPotUmaTarget {
@@ -75,6 +74,9 @@ interface IyPotUmaTarget {
  * @title yPotUma
  * @notice External UMA appeal module for yPot.
  * @dev Handles UMA dispute lifecycle without using delegatecall.
+ *
+ * The reporter and challenger bonds wait in this contract during the vote and never go to UMA, so they are
+ * always available when the appeal ends, even if UMA does not answer. The appellant pays UMA's fee.
  */
 contract yPotUma is ReentrancyGuard {
     using SafeERC20 for IERC20;
@@ -97,6 +99,7 @@ contract yPotUma is ReentrancyGuard {
     event UmaAppealStarted(uint256 indexed id, address indexed appellant);
     event UmaDisputeSettled(uint256 indexed id, int256 resolvedPrice);
     event UmaDisputeExpired(uint256 indexed id);
+    event UmaFeeReclaimed(uint256 indexed id, address indexed appellant, uint256 amount);
     event DisputeRaked(uint256 indexed id, address indexed loser, uint256 rake);
 
     struct UmaSettlementContext {
@@ -118,7 +121,6 @@ contract yPotUma is ReentrancyGuard {
     }
 
     struct UmaStartContext {
-        string desc;
         uint64 resTime;
         uint8 outcomes;
         uint8 committeeWinner;
@@ -140,6 +142,9 @@ contract yPotUma is ReentrancyGuard {
 
     mapping(uint256 => EscrowedBonds) private _escrowedBonds;
 
+    /// @notice Who gets UMA's returned fee for an appeal that expired before UMA answered.
+    mapping(uint256 => address) public lateFeeOwner;
+
     /// @notice Deploys the UMA appeal module for a given yPot and oracle adapter.
     /// @param pot_ Address of the yPot contract.
     /// @param umaOracle_ Address of the UMA optimistic oracle adapter.
@@ -147,6 +152,7 @@ contract yPotUma is ReentrancyGuard {
         pot = IyPotUmaTarget(pot_);
         asset = pot.asset();
         umaOracle = IUmaOptimisticOracleAdapter(umaOracle_);
+        asset.forceApprove(umaOracle_, type(uint256).max);
     }
 
     /// @notice Computes the UMA appeal bond for a given market principal.
@@ -157,8 +163,8 @@ contract yPotUma is ReentrancyGuard {
     }
 
     /// @notice Starts a UMA appeal for a market in the appealable state.
-    /// @dev Caller must have approved `asset` for the appeal bond amount.
-    ///      Transfers reporter and challenger bonds to the UMA oracle adapter.
+    /// @dev Caller must have approved `asset` for the appeal bond plus `umaOracle.escalationCost()`.
+    ///      Half of that cost is UMA's fee, the other half comes back to the appellant when UMA answers.
     /// @param id Market identifier.
     function startUmaAppeal(uint256 id) external nonReentrant {
         UmaStartContext memory ctx = _loadStartContext(id);
@@ -172,16 +178,10 @@ contract yPotUma is ReentrancyGuard {
                 || proposed != ctx.committeeWinner
         ) revert E2();
         _escrowedBonds[id] = EscrowedBonds({reportBond: escrowRb, challengeBond: escrowCb});
+        asset.safeTransferFrom(address(pot), address(this), escrowRb + escrowCb);
 
-        bytes memory ancillary = _ancillary(
-            id, ctx.desc, ctx.resTime, ctx.committeeWinner, ctx.reportedOutcome, ctx.challengedOutcome, ctx.outcomes
-        );
-
-        asset.safeTransferFrom(address(pot), address(umaOracle), ctx.reportBond + ctx.challengeBond);
-        umaOracle.requestAndProposeWithBond(
-            uint256(ctx.resTime), ancillary, int256(uint256(ctx.committeeWinner)), ctx.reportBond
-        );
-        umaOracle.dispute(uint256(ctx.resTime), ancillary);
+        asset.safeTransferFrom(msg.sender, address(this), umaOracle.escalationCost());
+        umaOracle.escalate(uint256(ctx.resTime), ancillaryData(id), int256(uint256(ctx.committeeWinner)));
 
         emit UmaAppealStarted(id, msg.sender);
     }
@@ -192,33 +192,17 @@ contract yPotUma is ReentrancyGuard {
     function settleUmaAppeal(uint256 id) external nonReentrant {
         UmaSettlementContext memory ctx = _loadPendingUmaContext(id);
 
-        int256 price = umaOracle.settle(uint256(ctx.resTime), ctx.ancillary);
-        uint256 recovered = umaOracle.withdrawAllTo(uint256(ctx.resTime), ctx.ancillary, address(pot));
+        (int256 price, uint256 refund) = umaOracle.settle(uint256(ctx.resTime), ctx.ancillary);
+        _returnToPot(id, ctx.reportBond + ctx.challengeBond, refund);
         emit UmaDisputeSettled(id, price);
 
         if (price <= 0 || price > int256(uint256(ctx.outcomes))) {
-            _handleInvalidPrice(id, ctx.reporter, ctx.challenger, recovered);
+            _handleInvalidPrice(id, ctx);
             _clearEscrowedBonds(id);
             return;
         }
 
-        uint8 umaWinner = SafeCast.toUint8(SafeCast.toUint256(price));
-        pot.umaResolve(id, umaWinner);
-
-        bool overturned = (umaWinner != ctx.committeeWinner);
-        _handleAppealBond(id, overturned);
-        _distributeRecoveredBonds(
-            id,
-            ctx.reporter,
-            ctx.challenger,
-            ctx.reportedOutcome,
-            ctx.challengedOutcome,
-            ctx.reportBond,
-            ctx.challengeBond,
-            umaWinner,
-            recovered
-        );
-        _clearEscrowedBonds(id);
+        _applyUmaWinner(id, ctx, SafeCast.toUint8(SafeCast.toUint256(price)));
     }
 
     /// @notice Expires a stale UMA appeal that has been pending beyond the 30-day timeout.
@@ -231,82 +215,123 @@ contract yPotUma is ReentrancyGuard {
 
         // Best-effort: attempt to settle first. If it succeeds, apply normal settlement path.
         int256 price = 0;
-        bool settled = false;
-        try umaOracle.settle(uint256(ctx.resTime), ctx.ancillary) returns (int256 p) {
+        uint256 refund = 0;
+        try umaOracle.settle(uint256(ctx.resTime), ctx.ancillary) returns (int256 p, uint256 r) {
             price = p;
-            settled = true;
-        } catch {}
+            refund = r;
+        } catch {
+            (,, lateFeeOwner[id],) = pot.getAppealInfo(id);
+        }
+        _returnToPot(id, ctx.reportBond + ctx.challengeBond, refund);
+        emit UmaDisputeExpired(id);
 
-        uint256 recovered = 0;
-        try umaOracle.withdrawAllTo(uint256(ctx.resTime), ctx.ancillary, address(pot)) returns (uint256 r) {
-            recovered = r;
-        } catch {}
-
-        if (settled && price > 0 && price <= int256(uint256(ctx.outcomes))) {
-            uint8 umaWinner = SafeCast.toUint8(SafeCast.toUint256(price));
-            pot.umaResolve(id, umaWinner);
-
-            bool overturned = (umaWinner != ctx.committeeWinner);
-            _handleAppealBond(id, overturned);
-            _distributeRecoveredBonds(
-                id,
-                ctx.reporter,
-                ctx.challenger,
-                ctx.reportedOutcome,
-                ctx.challengedOutcome,
-                ctx.reportBond,
-                ctx.challengeBond,
-                umaWinner,
-                recovered
-            );
-            _clearEscrowedBonds(id);
-
-            emit UmaDisputeExpired(id);
+        if (price > 0 && price <= int256(uint256(ctx.outcomes))) {
+            _applyUmaWinner(id, ctx, SafeCast.toUint8(SafeCast.toUint256(price)));
             return;
         }
 
-        (address appellant, uint256 bond) = pot.umaConsumeAppealBond(id);
-        if (bond > 0) {
-            pot.umaCreditPending(appellant, bond);
-        }
-        _refundRecoveredHalfHalf(ctx.reporter, ctx.challenger, recovered);
-
+        _refundAppealBond(id);
+        _refundBonds(ctx);
         pot.umaResolve(id, ctx.committeeWinner);
         _clearEscrowedBonds(id);
+    }
 
-        emit UmaDisputeExpired(id);
+    /// @notice Pays UMA's returned fee to the appellant when UMA answers after the appeal already expired.
+    /// @dev The late answer itself is ignored: the market was resolved to the committee winner.
+    function reclaimUmaFee(uint256 id) external nonReentrant {
+        address appellant = lateFeeOwner[id];
+        if (appellant == address(0)) revert E2();
+        delete lateFeeOwner[id];
+
+        // The winner is still the committee's, so this rebuilds the exact question that was sent.
+        (,,,, uint64 resTime,,,,,,) = pot.getMkt(id);
+        (, uint256 refund) = umaOracle.settle(uint256(resTime), ancillaryData(id));
+        asset.safeTransfer(appellant, refund);
+        emit UmaFeeReclaimed(id, appellant, refund);
+    }
+
+    /// @notice The question UMA voters see for a market under appeal, in UMA's MULTIPLE_CHOICE_QUERY format (UMIP-181).
+    /// @dev Changes once the market resolves to a different winner than the committee's.
+    function ancillaryData(uint256 id) public view returns (bytes memory) {
+        (string memory desc, string memory cid,,, uint64 resTime,, uint8 outcomes, uint8 committeeWinner,,,) =
+            pot.getMkt(id);
+        UmaReportContext memory reportCtx = _loadReportContext(id, outcomes);
+
+        string memory options;
+        for (uint256 i = 1; i <= outcomes; ++i) {
+            string memory n = Strings.toString(i);
+            options = string.concat(options, i == 1 ? "" : ",", '["Outcome ', n, '","', n, '"]');
+        }
+
+        string memory context = string.concat(
+            " --- Resolution timestamp: ",
+            Strings.toString(uint256(resTime)),
+            ". Metadata CID: ",
+            _escapeJson(cid),
+            ". Reported outcome: ",
+            Strings.toString(uint256(reportCtx.reportedOutcome)),
+            ". Challenged with outcome: ",
+            Strings.toString(uint256(reportCtx.challengedOutcome)),
+            ". Committee chose outcome: ",
+            Strings.toString(uint256(committeeWinner)),
+            ". Answer with the outcome that is correct, whoever chose it."
+        );
+
+        return bytes(
+            string.concat(
+                '{"title":"yPot market #',
+                Strings.toString(id),
+                " on chain ",
+                Strings.toString(block.chainid),
+                '","description":"',
+                _escapeJson(desc),
+                context,
+                '","options":[',
+                options,
+                "]}"
+            )
+        );
     }
 
     // -------------------------------------------------------------------------
     // Internals
     // -------------------------------------------------------------------------
 
-    function _handleInvalidPrice(uint256 id, address reporter, address challenger, uint256 recovered) internal {
-        (address appellant, uint256 bond) = pot.umaConsumeAppealBond(id);
-        if (bond > 0) {
-            pot.umaCreditPending(appellant, bond);
+    /// @dev Moves the bonds (and UMA's returned fee) back to yPot, which pays everyone from there.
+    function _returnToPot(uint256 id, uint256 bonds, uint256 refund) internal {
+        asset.safeTransfer(address(pot), bonds + refund);
+        if (refund > 0) {
+            (,, address appellant,) = pot.getAppealInfo(id);
+            pot.umaCreditPending(appellant, refund);
         }
-        _refundRecoveredHalfHalf(reporter, challenger, recovered);
+    }
+
+    function _applyUmaWinner(uint256 id, UmaSettlementContext memory ctx, uint8 umaWinner) internal {
+        pot.umaResolve(id, umaWinner);
+        _handleAppealBond(id, umaWinner != ctx.committeeWinner);
+        _distributeBonds(id, ctx, umaWinner);
+        _clearEscrowedBonds(id);
+    }
+
+    function _handleInvalidPrice(uint256 id, UmaSettlementContext memory ctx) internal {
+        _refundAppealBond(id);
+        _refundBonds(ctx);
         pot.umaCancel(id);
     }
 
-    function _handleAppealBond(uint256 id, bool overturned) internal {
+    function _refundAppealBond(uint256 id) internal {
+        _handleAppealBond(id, true);
+    }
+
+    function _handleAppealBond(uint256 id, bool refundAppellant) internal {
         (address appellant, uint256 bond) = pot.umaConsumeAppealBond(id);
         if (bond > 0) {
-            address to = overturned ? appellant : pot.treasury();
-            pot.umaCreditPending(to, bond);
+            pot.umaCreditPending(refundAppellant ? appellant : pot.treasury(), bond);
         }
     }
 
     function _loadStartContext(uint256 id) internal view returns (UmaStartContext memory ctx) {
-        (
-            string memory desc,,,,
-            uint64 resTime,,
-            uint8 outcomes,
-            uint8 committeeWinner,
-            uint8 status,,
-            uint256 principal
-        ) = pot.getMkt(id);
+        (,,,, uint64 resTime,, uint8 outcomes, uint8 committeeWinner, uint8 status,, uint256 principal) = pot.getMkt(id);
         (uint64 appealDeadline,,,) = pot.getAppealInfo(id);
         if (status != ST_APPEALABLE) revert E2();
         if (block.timestamp > uint256(appealDeadline)) revert E2();
@@ -319,7 +344,6 @@ contract yPotUma is ReentrancyGuard {
             reportCtx.reportBond == 0 || reportCtx.challengeBond == 0 || reportCtx.reportBond != reportCtx.challengeBond
         ) revert E2();
 
-        ctx.desc = desc;
         ctx.resTime = resTime;
         ctx.outcomes = outcomes;
         ctx.committeeWinner = committeeWinner;
@@ -331,7 +355,7 @@ contract yPotUma is ReentrancyGuard {
     }
 
     function _loadPendingUmaContext(uint256 id) internal view returns (UmaSettlementContext memory ctx) {
-        (string memory desc,,,, uint64 resTime,, uint8 outcomes, uint8 committeeWinner, uint8 status,,) = pot.getMkt(id);
+        (,,,, uint64 resTime,, uint8 outcomes, uint8 committeeWinner, uint8 status,,) = pot.getMkt(id);
         if (status != ST_UMA_PENDING) revert E2();
         if (pot.getDisputeMode(id) != DISPUTE_UMA) revert E2();
         if (outcomes < 2) revert E2();
@@ -352,9 +376,7 @@ contract yPotUma is ReentrancyGuard {
         ctx.challenger = reportCtx.challenger;
         ctx.reportBond = escrowed.reportBond;
         ctx.challengeBond = escrowed.challengeBond;
-        ctx.ancillary = _ancillary(
-            id, desc, resTime, committeeWinner, reportCtx.reportedOutcome, reportCtx.challengedOutcome, outcomes
-        );
+        ctx.ancillary = ancillaryData(id);
     }
 
     function _loadReportContext(uint256 id, uint8 outcomes) internal view returns (UmaReportContext memory reportCtx) {
@@ -379,91 +401,47 @@ contract yPotUma is ReentrancyGuard {
         reportCtx.challenger = challenger;
     }
 
-    function _ancillary(
-        uint256 id,
-        string memory desc,
-        uint64 resTime,
-        uint8 committeeWinner,
-        uint8 reportedOutcome,
-        uint8 challengedOutcome,
-        uint8 outcomes
-    ) internal view returns (bytes memory) {
-        string memory prefix = string.concat(
-            "yPot market #",
-            Strings.toString(id),
-            " on chain ",
-            Strings.toString(block.chainid),
-            " | Resolution timestamp: ",
-            Strings.toString(uint256(resTime)),
-            ": ",
-            desc
-        );
-        string memory outcomesChunk = string.concat(
-            " | Committee winner: ",
-            Strings.toString(uint256(committeeWinner)),
-            " | Reported outcome: ",
-            Strings.toString(uint256(reportedOutcome)),
-            " | Challenged outcome: ",
-            Strings.toString(uint256(challengedOutcome))
-        );
-        return bytes(
-            string.concat(
-                prefix,
-                outcomesChunk,
-                " | Valid outcomes: 1-",
-                Strings.toString(uint256(outcomes)),
-                " | Return the winning outcome number."
-            )
-        );
+    /// @dev Market text comes from its creator: without escaping, a quote could break or rewrite the question.
+    function _escapeJson(string memory input) internal pure returns (string memory) {
+        bytes memory src = bytes(input);
+        bytes memory out = new bytes(src.length * 2);
+        uint256 n;
+        for (uint256 i; i < src.length; ++i) {
+            bytes1 c = src[i];
+            if (c == '"' || c == "\\") out[n++] = "\\";
+            out[n++] = uint8(c) < 0x20 ? bytes1(" ") : c;
+        }
+        assembly ("memory-safe") {
+            mstore(out, n)
+        }
+        return string(out);
     }
 
-    function _distributeRecoveredBonds(
-        uint256 id,
-        address reporter,
-        address challenger,
-        uint8 reportedOutcome,
-        uint8 challengedOutcome,
-        uint256 reportBond,
-        uint256 challengeBond,
-        uint8 winner,
-        uint256 amount
-    ) internal {
-        if (amount == 0) return;
-        address treasury = pot.treasury();
-        address to = treasury;
-        address loser = address(0);
-        uint256 loserBond = 0;
-        if (winner == reportedOutcome) {
-            to = reporter;
-            loser = challenger;
-            loserBond = challengeBond;
-        } else if (winner == challengedOutcome) {
-            to = challenger;
-            loser = reporter;
-            loserBond = reportBond;
-        }
-
-        if (to == treasury) {
-            pot.umaCreditPending(treasury, amount);
+    function _distributeBonds(uint256 id, UmaSettlementContext memory ctx, uint8 winner) internal {
+        uint256 amount = ctx.reportBond + ctx.challengeBond;
+        address to;
+        address loser;
+        uint256 loserBond;
+        if (winner == ctx.reportedOutcome) {
+            (to, loser, loserBond) = (ctx.reporter, ctx.challenger, ctx.challengeBond);
+        } else if (winner == ctx.challengedOutcome) {
+            (to, loser, loserBond) = (ctx.challenger, ctx.reporter, ctx.reportBond);
+        } else {
+            pot.umaCreditPending(pot.treasury(), amount);
             return;
         }
 
         uint256 rake = Math.mulDiv(loserBond, pot.disputeRakeBps(), BPS);
-        if (rake > amount) {
-            rake = amount;
-        }
         if (rake > 0) {
-            pot.umaCreditPending(treasury, rake);
+            pot.umaCreditPending(pot.treasury(), rake);
             emit DisputeRaked(id, loser, rake);
         }
         pot.umaCreditPending(to, amount - rake);
     }
 
-    function _refundRecoveredHalfHalf(address reporter, address challenger, uint256 recovered) internal {
-        if (recovered == 0) return;
-        uint256 half = recovered >> 1;
-        pot.umaCreditPending(reporter, half);
-        pot.umaCreditPending(challenger, recovered - half);
+    function _refundBonds(UmaSettlementContext memory ctx) internal {
+        pot.umaCreditPending(ctx.reporter, ctx.reportBond);
+        pot.umaCreditPending(ctx.challenger, ctx.challengeBond);
     }
 
     function _clearEscrowedBonds(uint256 id) internal {

@@ -83,18 +83,12 @@ Potential bubbled errors include:
 
 ### UmaOptimisticOracleAdapter errors (if UMA is enabled)
 
-- `Unauthorized()` — caller is not the request owner or adapter owner
-- `ZeroAddress()` — zero address in constructor or withdrawal target
-- `OracleCallFailed(bytes)` — underlying UMA oracle call reverted
-- `InvalidOracleResponse()` — settle returned less than 32 bytes
-- `RequestAlreadyExists()` — duplicate request for the same timestamp/ancillary
-- `RequestSlotUsed()` — request ID was previously initialized (prevents reuse)
-- `RequestNotActive()` — attempted to settle/dispute a non-active request
-- `RequestStillActive()` — attempted to withdraw from an unsettled request
-- `RequestUnknown()` — request ID was never initialized
-- `InsufficientBalance()` — adapter does not hold enough currency for the operation
-- `InsufficientClaimable()` — withdrawal amount exceeds claimable for this request
-- `InsufficientExcess()` — owner withdrawal exceeds excess (unreserved) balance
+- `Unauthorized()` — caller is not an allowed requester, or did not create this request
+- `ZeroAddress()` — zero address in constructor or `setRequester`
+- `RequestSlotUsed()` — this exact question was already sent to UMA
+- `AlreadySettled()` — the answer was already collected
+
+UMA's own errors pass through as text, for example `_settle: not settleable` while the vote is still running.
 
 ---
 

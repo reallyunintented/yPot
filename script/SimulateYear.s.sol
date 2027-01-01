@@ -131,7 +131,7 @@ contract SimulateYear is Script {
         mockUma = new MockUmaOptimisticOracle();
         address[] memory umaReq = new address[](1);
         umaReq[0] = deployer;
-        umaAdapter = new UmaOptimisticOracleAdapter(address(mockUma), usdc, keccak256("YPOT_LOCAL"), 0, 0, 0, umaReq);
+        umaAdapter = new UmaOptimisticOracleAdapter(address(mockUma), usdc, "MULTIPLE_CHOICE_QUERY", umaReq);
         umaModule = new yPotUma(address(pot), address(umaAdapter));
         pot.setUmaModule(address(umaModule));
         umaAdapter.setRequester(address(umaModule), true);
@@ -595,8 +595,7 @@ contract SimulateYear is Script {
                 return;
             }
 
-            bytes memory anc = _getAncillary(id);
-            (,,,, uint64 umaResTime,,,,,,) = views.getMkt(id);
+            bytes memory anc = umaModule.ancillaryData(id);
             uint8 variant = uint8(uint256(keccak256(abi.encode(id, "uma-variant"))) % 4);
 
             if (variant == 3) {
@@ -611,11 +610,11 @@ contract SimulateYear is Script {
             } else {
                 // Settle: seed mock oracle with desired result
                 int256 price = variant == 0
-                    ? int256(1)  // overturn (committee=2, UMA=1)
+                    ? int256(1) // overturn (committee=2, UMA=1)
                     : variant == 1
-                        ? int256(2)  // affirm   (committee=2, UMA=2)
+                        ? int256(2) // affirm   (committee=2, UMA=2)
                         : int256(0); // invalid  → cancel
-                mockUma.proposePrice(keccak256("YPOT_LOCAL"), uint256(umaResTime), anc, price);
+                mockUma.setAnswer(anc, price);
                 try umaModule.settleUmaAppeal(id) {}
                 catch {
                     normalCount++;
@@ -727,38 +726,6 @@ contract SimulateYear is Script {
                 try pot.claim(id, 0, 0) {} catch {}
             }
         }
-    }
-
-    /// @dev Reconstructs the ancillary bytes that yPotUma._ancillary built for this market.
-    ///      Must match exactly — same field order and string formatting (decimal integers).
-    ///      Path 4 always uses reportedOutcome=1 (oracle0) and challengedOutcome=2 (oracle1).
-    function _getAncillary(uint256 id) internal view returns (bytes memory) {
-        (string memory desc,,,, uint64 resTime,, uint8 outcomes, uint8 committeeWinner,,,) = views.getMkt(id);
-        string memory prefix = string.concat(
-            "yPot market #",
-            vm.toString(id),
-            " on chain ",
-            vm.toString(block.chainid),
-            " | Resolution timestamp: ",
-            vm.toString(uint256(resTime)),
-            ": ",
-            desc
-        );
-        string memory outcomesChunk = string.concat(
-            " | Committee winner: ",
-            vm.toString(uint256(committeeWinner)),
-            " | Reported outcome: 1",
-            " | Challenged outcome: 2"
-        );
-        return bytes(
-            string.concat(
-                prefix,
-                outcomesChunk,
-                " | Valid outcomes: 1-",
-                vm.toString(uint256(outcomes)),
-                " | Return the winning outcome number."
-            )
-        );
     }
 
     function _doConfirm(uint256 id) internal {

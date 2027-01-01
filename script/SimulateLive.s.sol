@@ -397,7 +397,7 @@ contract SimulateLive is Script {
 
             vm.broadcast(DEPLOYER_KEY);
             try pot.close(id) {}
-                catch {
+            catch {
                 continue;
             }
 
@@ -414,7 +414,7 @@ contract SimulateLive is Script {
             uint256 reporterKey = _reporterKey(id);
             vm.broadcast(reporterKey);
             try pot.report(id, 1) {}
-                catch {
+            catch {
                 continue;
             }
 
@@ -479,11 +479,10 @@ contract SimulateLive is Script {
 
                                 (,,,,,,,, uint8 s2,,) = views.getMkt(id);
                                 if (s2 == 8) {
-                                    (,,,, uint64 resTime,,,,,,) = views.getMkt(id);
-                                    bytes memory anc = _buildAncillary(id);
+                                    bytes memory anc = umaModule.ancillaryData(id);
                                     int256 umaWinner = _umaOutcome(id);
                                     vm.broadcast(DEPLOYER_KEY);
-                                    mockUma.proposePrice(keccak256("YPOT_LOCAL"), uint256(resTime), anc, umaWinner);
+                                    mockUma.setAnswer(anc, umaWinner);
                                     vm.broadcast(DEPLOYER_KEY);
                                     try umaModule.settleUmaAppeal(id) {} catch {}
                                 }
@@ -588,37 +587,6 @@ contract SimulateLive is Script {
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
-
-    /// @dev Reconstructs ancillary bytes matching yPotUma._ancillary exactly.
-    ///      Path 4 always uses reportedOutcome=1 (oracle0) and challengedOutcome=2 (oracle1).
-    function _buildAncillary(uint256 id) internal view returns (bytes memory) {
-        (string memory desc,,,, uint64 resTime,, uint8 outcomes, uint8 committeeWinner,,,) = views.getMkt(id);
-        string memory prefix = string.concat(
-            "yPot market #",
-            vm.toString(id),
-            " on chain ",
-            vm.toString(block.chainid),
-            " | Resolution timestamp: ",
-            vm.toString(uint256(resTime)),
-            ": ",
-            desc
-        );
-        string memory outcomesChunk = string.concat(
-            " | Committee winner: ",
-            vm.toString(uint256(committeeWinner)),
-            " | Reported outcome: 1",
-            " | Challenged outcome: 2"
-        );
-        return bytes(
-            string.concat(
-                prefix,
-                outcomesChunk,
-                " | Valid outcomes: 1-",
-                vm.toString(uint256(outcomes)),
-                " | Return the winning outcome number."
-            )
-        );
-    }
 
     function _placeBet(uint256 actorKey, uint256 id, uint8 outcome, uint256 amount) internal {
         address actor = vm.addr(actorKey);

@@ -18,7 +18,7 @@ contract SybilTruthBountyUmaTest is Test {
     uint8 private constant ST_RESOLVED = 2;
     uint256 private constant DISPUTE_PERIOD = 24 hours;
     uint256 private constant BPS = 10_000;
-    bytes32 private constant IDENTIFIER = keccak256("YPOT_LOCAL");
+    bytes32 private constant IDENTIFIER = "MULTIPLE_CHOICE_QUERY";
 
     MockUSDC internal usdc;
     MockERC4626Vault internal yearn;
@@ -60,7 +60,7 @@ contract SybilTruthBountyUmaTest is Test {
         mockUma = new MockUmaOptimisticOracle();
         address[] memory requesters = new address[](1);
         requesters[0] = address(this);
-        adapter = new UmaOptimisticOracleAdapter(address(mockUma), usdc, IDENTIFIER, 0, 0, 0, requesters);
+        adapter = new UmaOptimisticOracleAdapter(address(mockUma), usdc, IDENTIFIER, requesters);
 
         module = new yPotUma(address(pot), address(adapter));
         pot.setUmaModule(address(module));
@@ -91,8 +91,8 @@ contract SybilTruthBountyUmaTest is Test {
         vm.prank(attackerAppellant);
         module.startUmaAppeal(id);
 
-        bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 2);
-        mockUma.proposePrice(IDENTIFIER, uint256(resTime), ancillary, int256(uint256(umaWinner)));
+        bytes memory ancillary = module.ancillaryData(id);
+        mockUma.setAnswer(ancillary, int256(uint256(umaWinner)));
 
         module.settleUmaAppeal(id);
 
@@ -186,35 +186,5 @@ contract SybilTruthBountyUmaTest is Test {
         usdc.mint(who, amount);
         vm.prank(who);
         usdc.approve(address(module), type(uint256).max);
-    }
-
-    function _ancillary(
-        uint256 id,
-        string memory desc,
-        uint64 resTime,
-        uint8 committeeWinner,
-        uint8 reportedOutcome,
-        uint8 challengedOutcome,
-        uint8 outcomes
-    ) internal view returns (bytes memory) {
-        return abi.encodePacked(
-            "yPot market #",
-            vm.toString(id),
-            " on chain ",
-            vm.toString(block.chainid),
-            " | Resolution timestamp: ",
-            vm.toString(uint256(resTime)),
-            ": ",
-            desc,
-            " | Committee winner: ",
-            vm.toString(uint256(committeeWinner)),
-            " | Reported outcome: ",
-            vm.toString(uint256(reportedOutcome)),
-            " | Challenged outcome: ",
-            vm.toString(uint256(challengedOutcome)),
-            " | Valid outcomes: 1-",
-            vm.toString(uint256(outcomes)),
-            " | Return the winning outcome number."
-        );
     }
 }

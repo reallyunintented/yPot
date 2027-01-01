@@ -9,11 +9,7 @@ contract DeployUmaOptimisticOracleAdapter is Script {
     function run() external returns (UmaOptimisticOracleAdapter adapter) {
         address optimisticOracle = vm.envAddress("UMA_OPTIMISTIC_ORACLE");
         address currency = vm.envAddress("CURRENCY");
-        bytes32 identifier = vm.envBytes32("UMA_IDENTIFIER");
-
-        uint256 liveness = vm.envOr("UMA_LIVENESS", uint256(0));
-        uint256 bond = vm.envOr("UMA_BOND", uint256(0));
-        uint256 reward = vm.envOr("UMA_REWARD", uint256(0));
+        bytes32 identifier = vm.envOr("UMA_IDENTIFIER", bytes32("MULTIPLE_CHOICE_QUERY"));
 
         uint256 requesterCount = vm.envOr("REQUESTER_COUNT", uint256(0));
         address[] memory requesters = new address[](requesterCount);
@@ -22,9 +18,7 @@ contract DeployUmaOptimisticOracleAdapter is Script {
         }
 
         vm.startBroadcast();
-        adapter = new UmaOptimisticOracleAdapter(
-            optimisticOracle, IERC20(currency), identifier, liveness, bond, reward, requesters
-        );
+        adapter = new UmaOptimisticOracleAdapter(optimisticOracle, IERC20(currency), identifier, requesters);
         vm.stopBroadcast();
 
         console2.log("UmaOptimisticOracleAdapter deployed:", address(adapter));
