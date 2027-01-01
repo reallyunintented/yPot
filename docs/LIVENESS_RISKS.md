@@ -22,6 +22,7 @@ Important nuance:
 - `confirmReport()` is not capped by the challenge window.
 - Confirmations may continue after `CHALLENGE_WINDOW` while the market remains unchallenged in `ST_REPORTED`.
 - The market becomes cancellable after the timeout; it does not auto-cancel.
+- A `yPot` pause delays the timeout, by at most 30 days in total. Pausing only `YearnWrapper` also blocks confirmations but does not delay it, so pause `yPot` as well.
 
 Why it matters:
 - an otherwise valid report can still be cancelled if no one completes the confirm threshold before a third party calls expiry

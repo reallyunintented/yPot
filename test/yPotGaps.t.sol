@@ -383,6 +383,7 @@ contract yPotGapsTest is Test {
 
     function test_setConfirms_reverts_when_not_strict_majority_with_five_oracles() public {
         pot.setOracle(oracle2, true);
+        pot.setConfirms(3); // needed before a fourth oracle can join
         pot.setOracle(oracle3, true);
         pot.setOracle(oracle4, true);
         assertEq(pot.oracleN(), 5);

@@ -12,7 +12,7 @@ This repository is a Foundry project (`forge`).
 - Core: `src/yPot.sol` (`yPot`)
 - Vault wrapper (optional): `src/YearnWrapper.sol` (`YearnWrapper`)
 - Governance timelock wrapper (recommended): `src/yPotGov.sol` (`yPotGov`)
-- UMA appeal module (optional): `src/yPotUma.sol` (`yPotUma`)
+- UMA appeal module (optional, **not working with real UMA yet**, see `docs/DEPLOYMENT.md`): `src/yPotUma.sol` (`yPotUma`)
 - UMA adapter (optional): `src/UmaOptimisticOracleAdapter.sol` (`UmaOptimisticOracleAdapter`)
 - Off-chain lens: `src/yPotViews.sol` (`yPotViews`)
 

@@ -83,15 +83,22 @@ Multisig (Owner)
 
 ### Quorum (`confirms`)
 
-* Default: `2`
+* Default: a strict majority of the oracles passed at deployment (`oracleN / 2 + 1`)
 * Must satisfy: `2 ≤ confirms ≤ oracleN`
-* `setConfirms` enforces `confirms > oracleN / 2` (strict majority) at the time you set it, to prevent split-brain races
-* When adding/removing oracles, re-check quorum: adding oracles can make an existing `confirms` no longer a strict majority
+* `confirms > oracleN / 2` (strict majority) is always enforced, to prevent split-brain races
+* `setOracle` refuses a new oracle that would break the majority. Raise `confirms` first, then add the oracle.
 * Increasing quorum increases safety but also increases liveness risk
 
 > Oracles are **only used on dispute**. They are a backstop, not the primary resolution path.
 
 ### UMA Optimistic Oracle (optional dispute backstop)
+
+> **Not working yet: do not enable.** `UmaOptimisticOracleAdapter` does not match UMA's deployed Optimistic Oracle V2. Run against local forks of Ethereum and Base, `startUmaAppeal()` reverts, so the committee decision is final. Known problems:
+> - UMA's propose and dispute functions take a `requester` address that the adapter does not pass.
+> - UMA's `settle(address,...)` returns the payout, not the answer. The adapter would read it as the winning outcome.
+> - UMA adds a final fee to each bond (250 USDC per side when checked). yPot only sends the bonds.
+>
+> `test/yPotUmaFork.t.sol` covers this, but passes without testing anything unless `FORK_RPC_URL` and `FORK_UMA_OO` are set.
 
 yPot supports an optional UMA **appeal** path (after committee resolution) via the external UMA module `yPotUma`:
 
@@ -174,7 +181,7 @@ Failure to act during windows can result in:
   * Unexpected accounting behavior
   * Ongoing exploit investigation
 
-Pause stops new market creation (`create`), betting (`bet`), confirmation bonds (`confirmReport`), and reserve funding (`fundReserve`). `close()`, reporting/disputes, `finalize()`, and withdrawals/claims remain available.
+Pause stops new market creation (`create`), betting (`bet`), confirmation bonds (`confirmReport`), and reserve funding (`fundReserve`). It also delays `expireUnconfirmedReport`, by at most 30 days in total, because nobody can confirm during a pause. `close()`, reporting/disputes, `finalize()`, and withdrawals/claims remain available.
 
 ### Cancel Market
 
