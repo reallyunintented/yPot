@@ -57,6 +57,7 @@ Emitted by `yPotUma`:
 - `UmaAppealStarted(uint256 indexed id, address indexed appellant)`
 - `UmaDisputeSettled(uint256 indexed id, int256 resolvedPrice)`
 - `UmaDisputeExpired(uint256 indexed id)`
+- `UmaFeeReclaimed(uint256 indexed id, address indexed appellant, uint256 amount)`
 - `DisputeRaked(uint256 indexed id, address indexed loser, uint256 rake)`
 
 ## Indexing Notes

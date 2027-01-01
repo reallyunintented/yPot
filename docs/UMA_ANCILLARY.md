@@ -1,19 +1,27 @@
-# UMA Ancillary Data Format (yPotUma)
+# UMA Question Format (yPotUma)
 
-This document specifies the UMA ancillary payload produced by the UMA appeal module:
+When a market is escalated with `yPotUma.startUmaAppeal(id)`, UMA voters see the question below. `yPotUma.ancillaryData(id)` returns the exact bytes.
 
-- `src/yPotUma.sol` (contract `yPotUma`)
+## Format
 
-When a market is escalated via `yPotUma.startUmaAppeal(id)`, UMA voters see the ancillary text as the “question context” attached to the oracle request.
+UMA's `MULTIPLE_CHOICE_QUERY` identifier ([UMIP-181](https://github.com/UMAprotocol/UMIPs/blob/master/UMIPs/umip-181.md)) expects JSON. Voters must answer "no answer possible" to anything they cannot parse, which would cancel the market.
 
-## Current format (as implemented)
+```json
+{
+  "title": "yPot market #<id> on chain <chainId>",
+  "description": "<desc> --- Resolution timestamp: <resTime>. Metadata CID: <cid>. Reported outcome: <n>. Challenged with outcome: <n>. Committee chose outcome: <n>. Answer with the outcome that is correct, whoever chose it.",
+  "options": [["Outcome 1", "1"], ["Outcome 2", "2"]]
+}
+```
 
-The module constructs a single UTF-8 string via `abi.encodePacked(...)`:
+- There is one option per market outcome. Voters' values are used as they are, without 18-decimal scaling.
+- `<desc>` and `<cid>` come from the market's creator. Quotes and backslashes are escaped and control characters become spaces, so they cannot change the structure of the question.
+- **The chain only knows outcome numbers.** The description must say what each number means (for example "1 = yes, 2 = no"), or voters cannot answer.
 
-`yPot market #<id> on chain <chainId> | Resolution timestamp: <resTime>: <desc> | Committee winner: <committeeWinner> | Reported outcome: <reportedOutcome> | Challenged outcome: <challengedOutcome> | Valid outcomes: 1-<outcomes> | Return the winning outcome number.`
+## Answers
 
-Notes:
-
-- `<desc>` is the on-chain market description from `yPot.getMkt(id)`.
-- `yPot.create()` rejects the pipe character `|` in `desc`, so the `" | "` separators in the ancillary are not ambiguous.
-- This ancillary is intended for *human interpretation* by UMA voters; for canonical state, use on-chain views (`getMkt`, `getReport`, `getAppealInfo`, etc.).
+| UMA answer | Result |
+| --- | --- |
+| `1` to the number of outcomes | That outcome wins |
+| `type(int256).max` ("no answer possible"), or anything else | Market is cancelled, all bonds are refunded |
+| No answer for 30 days | `expireUmaAppeal()` falls back to the committee winner |

@@ -4,7 +4,6 @@ pragma solidity ^0.8.20;
 import "forge-std/Test.sol";
 
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
-import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
 
 import {yPot} from "src/yPot.sol";
 import {YearnWrapper} from "src/YearnWrapper.sol";
@@ -23,7 +22,7 @@ contract yPotUmaAppealTest is Test {
     uint8 private constant ST_CANCELLED = 4;
 
     uint256 private constant BPS = 10_000;
-    bytes32 private constant IDENTIFIER = keccak256("YPOT_LOCAL");
+    bytes32 private constant IDENTIFIER = "MULTIPLE_CHOICE_QUERY";
     uint256 private constant DISPUTE_PERIOD = 24 hours;
     uint256 private constant UMA_STALE_TIMEOUT = 30 days;
 
@@ -66,7 +65,7 @@ contract yPotUmaAppealTest is Test {
         mockUma = new MockUmaOptimisticOracle();
         address[] memory requesters = new address[](1);
         requesters[0] = address(this);
-        adapter = new UmaOptimisticOracleAdapter(address(mockUma), usdc, IDENTIFIER, 0, 0, 0, requesters);
+        adapter = new UmaOptimisticOracleAdapter(address(mockUma), usdc, IDENTIFIER, requesters);
 
         module = new yPotUma(address(pot), address(adapter));
         pot.setUmaModule(address(module));
@@ -81,7 +80,7 @@ contract yPotUmaAppealTest is Test {
     }
 
     function test_umaAppeal_overturns_committee_and_refunds_appellant() public {
-        (uint256 id, string memory desc, uint64 resTime, uint64 appealDeadline, uint256 rb) = _setupAppealableMarket();
+        (uint256 id,,, uint64 appealDeadline, uint256 rb) = _setupAppealableMarket();
 
         uint256 prin = _principal(id);
         uint256 appealBond = module.calcUmaAppealBond(prin);
@@ -94,9 +93,9 @@ contract yPotUmaAppealTest is Test {
         (,,,,,,,, uint8 status,,) = pot.getMkt(id);
         assertEq(status, ST_UMA_PENDING);
 
-        bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 2);
+        bytes memory ancillary = module.ancillaryData(id);
 
-        mockUma.proposePrice(IDENTIFIER, uint256(resTime), ancillary, int256(1));
+        mockUma.setAnswer(ancillary, int256(1));
 
         uint256 treasuryBefore = _receivable(treasury);
         uint256 reporterBefore = _receivable(reporter);
@@ -122,7 +121,7 @@ contract yPotUmaAppealTest is Test {
     }
 
     function test_umaAppeal_affirms_committee_and_sends_appealBond_to_treasury() public {
-        (uint256 id, string memory desc, uint64 resTime,, uint256 rb) = _setupAppealableMarket();
+        (uint256 id,,,, uint256 rb) = _setupAppealableMarket();
 
         uint256 prin = _principal(id);
         uint256 appealBond = module.calcUmaAppealBond(prin);
@@ -132,9 +131,6 @@ contract yPotUmaAppealTest is Test {
 
         vm.prank(appellant);
         module.startUmaAppeal(id);
-
-        bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 2);
-        mockUma.setPayout(IDENTIFIER, uint256(resTime), ancillary, rb * 2);
 
         vm.prank(address(this));
         module.settleUmaAppeal(id);
@@ -150,7 +146,7 @@ contract yPotUmaAppealTest is Test {
     }
 
     function test_umaAppeal_rake_usesEscrowSnapshot_afterCoreBondsZeroed() public {
-        (uint256 id, string memory desc, uint64 resTime,, uint256 rb) = _setupAppealableMarket();
+        (uint256 id,,,, uint256 rb) = _setupAppealableMarket();
 
         vm.prank(appellant);
         module.startUmaAppeal(id);
@@ -159,10 +155,9 @@ contract yPotUmaAppealTest is Test {
         assertEq(reportBondAfter, 0);
         assertEq(challengeBondAfter, 0);
 
-        bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 2);
+        bytes memory ancillary = module.ancillaryData(id);
         uint256 recovered = rb * 2;
-        mockUma.setPayout(IDENTIFIER, uint256(resTime), ancillary, recovered);
-        mockUma.proposePrice(IDENTIFIER, uint256(resTime), ancillary, int256(1));
+        mockUma.setAnswer(ancillary, int256(1));
 
         uint256 treasuryBefore = _receivable(treasury);
         uint256 reporterBefore = _receivable(reporter);
@@ -176,7 +171,7 @@ contract yPotUmaAppealTest is Test {
     }
 
     function test_settleUmaAppeal_invalidPrice_cancels_and_refunds_appellant_and_bondsHalfHalf() public {
-        (uint256 id, string memory desc, uint64 resTime,, uint256 rb) = _setupAppealableMarket();
+        (uint256 id,,,, uint256 rb) = _setupAppealableMarket();
 
         uint256 prin = _principal(id);
         uint256 appealBond = module.calcUmaAppealBond(prin);
@@ -186,8 +181,8 @@ contract yPotUmaAppealTest is Test {
         module.startUmaAppeal(id);
         assertEq(usdc.balanceOf(appellant), appellantBefore - appealBond);
 
-        bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 2);
-        mockUma.proposePrice(IDENTIFIER, uint256(resTime), ancillary, int256(0));
+        bytes memory ancillary = module.ancillaryData(id);
+        mockUma.setAnswer(ancillary, int256(0));
 
         uint256 reporterBefore = _receivable(reporter);
         uint256 challengerBefore = _receivable(challenger);
@@ -203,7 +198,7 @@ contract yPotUmaAppealTest is Test {
     }
 
     function test_expireUmaAppeal_after_stale_resolves_committee_when_oracle_unreachable() public {
-        (uint256 id, string memory desc, uint64 resTime,,) = _setupAppealableMarket();
+        (uint256 id,,,,) = _setupAppealableMarket();
 
         uint256 prin = _principal(id);
         uint256 appealBond = module.calcUmaAppealBond(prin);
@@ -213,8 +208,7 @@ contract yPotUmaAppealTest is Test {
         module.startUmaAppeal(id);
         assertEq(usdc.balanceOf(appellant), appellantBefore - appealBond);
 
-        bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 2);
-        adapter.settle(uint256(resTime), ancillary);
+        mockUma.setRevertOnSettle(true);
 
         (, uint64 umaStartedAt,,) = pot.getAppealInfo(id);
         assertEq(pot.getDisputeMode(id), 1);
@@ -255,7 +249,7 @@ contract yPotUmaAppealTest is Test {
     }
 
     function test_umaAppeal_finalize_sequence_settle() public {
-        (uint256 id, string memory desc, uint64 resTime,, uint256 rb) = _setupAppealableMarket();
+        (uint256 id,,,, uint256 rb) = _setupAppealableMarket();
 
         vm.prank(appellant);
         module.startUmaAppeal(id);
@@ -266,9 +260,8 @@ contract yPotUmaAppealTest is Test {
         vm.expectRevert(yPot.E2.selector);
         pot.finalize(id);
 
-        bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 2);
-        mockUma.setPayout(IDENTIFIER, uint256(resTime), ancillary, rb);
-        mockUma.proposePrice(IDENTIFIER, uint256(resTime), ancillary, int256(1));
+        bytes memory ancillary = module.ancillaryData(id);
+        mockUma.setAnswer(ancillary, int256(1));
 
         module.settleUmaAppeal(id);
 
@@ -285,7 +278,7 @@ contract yPotUmaAppealTest is Test {
     }
 
     function test_umaAppeal_finalize_sequence_expire() public {
-        (uint256 id, string memory desc, uint64 resTime,, uint256 rb) = _setupAppealableMarket();
+        (uint256 id,,,, uint256 rb) = _setupAppealableMarket();
 
         vm.prank(appellant);
         module.startUmaAppeal(id);
@@ -296,9 +289,8 @@ contract yPotUmaAppealTest is Test {
         (, uint64 umaStartedAt,,) = pot.getAppealInfo(id);
         vm.warp(uint256(umaStartedAt) + UMA_STALE_TIMEOUT + 1);
 
-        bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 2);
-        mockUma.setPayout(IDENTIFIER, uint256(resTime), ancillary, rb);
-        mockUma.proposePrice(IDENTIFIER, uint256(resTime), ancillary, int256(1));
+        bytes memory ancillary = module.ancillaryData(id);
+        mockUma.setAnswer(ancillary, int256(1));
 
         module.expireUmaAppeal(id);
 
@@ -315,14 +307,13 @@ contract yPotUmaAppealTest is Test {
     }
 
     function test_umaAppeal_invalidPrice_cancel_allows_emergencyWithdraw_bettors() public {
-        (uint256 id, string memory desc, uint64 resTime,, uint256 rb) = _setupAppealableMarket();
+        (uint256 id,,,, uint256 rb) = _setupAppealableMarket();
 
         vm.prank(appellant);
         module.startUmaAppeal(id);
 
-        bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 2);
-        mockUma.setPayout(IDENTIFIER, uint256(resTime), ancillary, rb);
-        mockUma.proposePrice(IDENTIFIER, uint256(resTime), ancillary, int256(0));
+        bytes memory ancillary = module.ancillaryData(id);
+        mockUma.setAnswer(ancillary, int256(0));
 
         module.settleUmaAppeal(id);
 
@@ -341,14 +332,13 @@ contract yPotUmaAppealTest is Test {
     }
 
     function testFuzz_umaAppeal_finalize_gates_on_disputePeriod(bool viaExpire, uint256 dt) public {
-        (uint256 id, string memory desc, uint64 resTime,, uint256 rb) = _setupAppealableMarket();
+        (uint256 id,,,, uint256 rb) = _setupAppealableMarket();
 
         vm.prank(appellant);
         module.startUmaAppeal(id);
 
-        bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 2);
-        mockUma.setPayout(IDENTIFIER, uint256(resTime), ancillary, rb);
-        mockUma.proposePrice(IDENTIFIER, uint256(resTime), ancillary, int256(1));
+        bytes memory ancillary = module.ancillaryData(id);
+        mockUma.setAnswer(ancillary, int256(1));
 
         if (viaExpire) {
             (, uint64 umaStartedAt,,) = pot.getAppealInfo(id);
@@ -386,62 +376,8 @@ contract yPotUmaAppealTest is Test {
         pot.finalize(id);
     }
 
-    function testFuzz_expireUmaAppeal_payoutTooHigh_fallsBack_and_finalize_gates(uint256 dtRaw) public {
-        (uint256 id, string memory desc, uint64 resTime,, uint256 rb) = _setupAppealableMarket();
-
-        uint256 prin = _principal(id);
-        uint256 appealBond = module.calcUmaAppealBond(prin);
-
-        uint256 appellantBefore = _receivable(appellant);
-        vm.prank(appellant);
-        module.startUmaAppeal(id);
-
-        bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 2);
-        mockUma.setPayout(IDENTIFIER, uint256(resTime), ancillary, rb * 2 + 1);
-        mockUma.proposePrice(IDENTIFIER, uint256(resTime), ancillary, int256(1));
-
-        (, uint64 umaStartedAt,,) = pot.getAppealInfo(id);
-        uint256 dt = bound(dtRaw, 0, UMA_STALE_TIMEOUT * 2);
-        vm.warp(uint256(umaStartedAt) + dt);
-
-        if (dt <= UMA_STALE_TIMEOUT) {
-            vm.expectRevert(yPotUma.E2.selector);
-            module.expireUmaAppeal(id);
-            return;
-        }
-
-        uint256 treasuryBefore = _receivable(treasury);
-        uint256 reporterBefore = _receivable(reporter);
-        uint256 challengerBefore = _receivable(challenger);
-
-        module.expireUmaAppeal(id);
-
-        (,,,,, uint64 resolved,, uint8 winner, uint8 status,,) = pot.getMkt(id);
-        assertEq(winner, 2);
-        assertEq(status, ST_RESOLVED);
-
-        assertEq(_receivable(appellant), appellantBefore);
-        assertEq(_receivable(treasury), treasuryBefore);
-        assertEq(_receivable(reporter), reporterBefore);
-        assertEq(_receivable(challenger), challengerBefore);
-        assertEq(appealBond, module.calcUmaAppealBond(prin));
-
-        (uint256[] memory sBob, uint256[] memory wBob,,) = pot.getUsr(id, bob);
-        assertGt(sBob[2], 0);
-        assertGt(wBob[2], 0);
-
-        vm.warp(uint256(resolved) + DISPUTE_PERIOD - 1);
-        vm.expectRevert(yPot.E2.selector);
-        pot.finalize(id);
-
-        vm.warp(uint256(resolved) + DISPUTE_PERIOD + 1);
-        pot.finalize(id);
-        (,,,,,,,, status,,) = pot.getMkt(id);
-        assertEq(status, ST_CLAIMABLE);
-    }
-
     function test_expireUmaAppeal_after_stale_settle_succeeds_and_applies_uma_result() public {
-        (uint256 id, string memory desc, uint64 resTime,, uint256 rb) = _setupAppealableMarket();
+        (uint256 id,,,, uint256 rb) = _setupAppealableMarket();
 
         uint256 prin = _principal(id);
         uint256 appealBond = module.calcUmaAppealBond(prin);
@@ -451,10 +387,9 @@ contract yPotUmaAppealTest is Test {
         module.startUmaAppeal(id);
         assertEq(usdc.balanceOf(appellant), appellantBefore - appealBond);
 
-        bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 2);
-        uint256 payout = rb;
-        mockUma.setPayout(IDENTIFIER, uint256(resTime), ancillary, payout);
-        mockUma.proposePrice(IDENTIFIER, uint256(resTime), ancillary, int256(1));
+        bytes memory ancillary = module.ancillaryData(id);
+        uint256 payout = rb * 2;
+        mockUma.setAnswer(ancillary, int256(1));
 
         (, uint64 umaStartedAt,,) = pot.getAppealInfo(id);
         vm.warp(uint256(umaStartedAt) + 30 days + 1);
@@ -478,7 +413,7 @@ contract yPotUmaAppealTest is Test {
     function test_expireUmaAppeal_after_stale_settle_invalid_price_falls_back_to_committee_and_refunds_halfHalf()
         public
     {
-        (uint256 id, string memory desc, uint64 resTime,, uint256 rb) = _setupAppealableMarket();
+        (uint256 id,,,, uint256 rb) = _setupAppealableMarket();
 
         uint256 prin = _principal(id);
         uint256 appealBond = module.calcUmaAppealBond(prin);
@@ -488,10 +423,9 @@ contract yPotUmaAppealTest is Test {
         module.startUmaAppeal(id);
         assertEq(usdc.balanceOf(appellant), appellantBefore - appealBond);
 
-        bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 2);
-        uint256 payout = rb * 2 - 1;
-        mockUma.setPayout(IDENTIFIER, uint256(resTime), ancillary, payout);
-        mockUma.proposePrice(IDENTIFIER, uint256(resTime), ancillary, int256(0));
+        bytes memory ancillary = module.ancillaryData(id);
+        uint256 payout = rb * 2;
+        mockUma.setAnswer(ancillary, int256(0));
 
         (, uint64 umaStartedAt,,) = pot.getAppealInfo(id);
         vm.warp(uint256(umaStartedAt) + 30 days + 1);
@@ -511,38 +445,8 @@ contract yPotUmaAppealTest is Test {
         assertEq(_receivable(challenger) - challengerBefore, payout - half);
     }
 
-    function test_umaAppeal_affirms_with_partial_payout_distributes_only_recovered_to_challenger() public {
-        (uint256 id, string memory desc, uint64 resTime,, uint256 rb) = _setupAppealableMarket();
-
-        uint256 prin = _principal(id);
-        uint256 appealBond = module.calcUmaAppealBond(prin);
-
-        uint256 treasuryBefore = _receivable(treasury);
-        uint256 reporterBefore = _receivable(reporter);
-        uint256 challengerBefore = _receivable(challenger);
-
-        vm.prank(appellant);
-        module.startUmaAppeal(id);
-
-        bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 2);
-        uint256 payout = rb;
-        mockUma.setPayout(IDENTIFIER, uint256(resTime), ancillary, payout);
-        mockUma.proposePrice(IDENTIFIER, uint256(resTime), ancillary, int256(2));
-
-        module.settleUmaAppeal(id);
-
-        (,,,,,,, uint8 winner, uint8 status,,) = pot.getMkt(id);
-        assertEq(winner, 2);
-        assertEq(status, ST_RESOLVED);
-
-        uint256 rake = _disputeRake(rb, payout);
-        assertEq(_receivable(treasury) - treasuryBefore, appealBond + rake);
-        assertEq(_receivable(challenger) - challengerBefore, payout - rake);
-        assertEq(_receivable(reporter), reporterBefore);
-    }
-
     function test_umaAppeal_overturns_with_winner_not_reported_or_challenged_sends_recovered_to_treasury() public {
-        (uint256 id, string memory desc, uint64 resTime,, uint256 rb) = _setupAppealableMarket3Outcome();
+        (uint256 id,,,, uint256 rb) = _setupAppealableMarket3Outcome();
 
         uint256 prin = _principal(id);
         uint256 appealBond = module.calcUmaAppealBond(prin);
@@ -556,8 +460,8 @@ contract yPotUmaAppealTest is Test {
         module.startUmaAppeal(id);
         assertEq(_receivable(appellant), appellantBefore - appealBond);
 
-        bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 3);
-        mockUma.proposePrice(IDENTIFIER, uint256(resTime), ancillary, int256(3));
+        bytes memory ancillary = module.ancillaryData(id);
+        mockUma.setAnswer(ancillary, int256(3));
 
         module.settleUmaAppeal(id);
 
@@ -572,13 +476,13 @@ contract yPotUmaAppealTest is Test {
     }
 
     function test_finalize_after_umaResolution_does_not_wait_for_appealDeadline() public {
-        (uint256 id, string memory desc, uint64 resTime, uint64 appealDeadline,) = _setupAppealableMarket();
+        (uint256 id,,, uint64 appealDeadline,) = _setupAppealableMarket();
 
         vm.prank(appellant);
         module.startUmaAppeal(id);
 
-        bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 2);
-        mockUma.proposePrice(IDENTIFIER, uint256(resTime), ancillary, int256(1));
+        bytes memory ancillary = module.ancillaryData(id);
+        mockUma.setAnswer(ancillary, int256(1));
 
         module.settleUmaAppeal(id);
 
@@ -596,14 +500,10 @@ contract yPotUmaAppealTest is Test {
         assertEq(status, ST_CLAIMABLE);
     }
 
-    function testFuzz_umaAppeal_recoveredRouting_respectsWinner_and_payout(
-        uint8 umaWinnerRaw,
-        uint256 payoutRaw,
-        bool viaExpire
-    ) public {
+    function testFuzz_umaAppeal_bondRouting_respectsWinner(uint8 umaWinnerRaw, bool viaExpire) public {
         uint8 umaWinner = uint8(bound(uint256(umaWinnerRaw), 1, 3));
 
-        (uint256 id, string memory desc, uint64 resTime,, uint256 rb) = _setupAppealableMarket3Outcome();
+        (uint256 id,,,, uint256 rb) = _setupAppealableMarket3Outcome();
 
         uint256 prin = _principal(id);
         uint256 appealBond = module.calcUmaAppealBond(prin);
@@ -612,18 +512,11 @@ contract yPotUmaAppealTest is Test {
         vm.prank(appellant);
         module.startUmaAppeal(id);
 
-        bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 3);
+        bytes memory ancillary = module.ancillaryData(id);
 
-        uint256 maxPayout = rb * 2;
-        uint256 payout = bound(payoutRaw, 0, maxPayout);
-        mockUma.setPayout(IDENTIFIER, uint256(resTime), ancillary, payout);
-        mockUma.proposePrice(IDENTIFIER, uint256(resTime), ancillary, int256(uint256(umaWinner)));
+        mockUma.setAnswer(ancillary, int256(uint256(umaWinner)));
 
-        uint256 recovered = payout == 0 ? maxPayout : payout;
-        uint256 mockBal = usdc.balanceOf(address(mockUma));
-        if (mockBal < recovered) {
-            usdc.mint(address(mockUma), recovered - mockBal);
-        }
+        uint256 recovered = rb * 2;
 
         uint256 treasuryBefore = _receivable(treasury);
         uint256 reporterBefore = _receivable(reporter);
@@ -662,11 +555,10 @@ contract yPotUmaAppealTest is Test {
     }
 
     function testFuzz_umaAppeal_invalidPrice_refundsHalfHalf_and_statusDependsOnPath(
-        uint256 payoutRaw,
         bool viaExpire,
         bool invalidZeroPrice
     ) public {
-        (uint256 id, string memory desc, uint64 resTime,, uint256 rb) = _setupAppealableMarket();
+        (uint256 id,,,, uint256 rb) = _setupAppealableMarket();
 
         uint256 prin = _principal(id);
         uint256 appealBond = module.calcUmaAppealBond(prin);
@@ -675,20 +567,12 @@ contract yPotUmaAppealTest is Test {
         vm.prank(appellant);
         module.startUmaAppeal(id);
 
-        bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 2);
-
-        uint256 maxPayout = rb * 2;
-        uint256 payout = bound(payoutRaw, 0, maxPayout);
-        mockUma.setPayout(IDENTIFIER, uint256(resTime), ancillary, payout);
+        bytes memory ancillary = module.ancillaryData(id);
 
         int256 invalidPrice = invalidZeroPrice ? int256(0) : int256(3);
-        mockUma.proposePrice(IDENTIFIER, uint256(resTime), ancillary, invalidPrice);
+        mockUma.setAnswer(ancillary, invalidPrice);
 
-        uint256 recovered = payout == 0 ? maxPayout : payout;
-        uint256 mockBal = usdc.balanceOf(address(mockUma));
-        if (mockBal < recovered) {
-            usdc.mint(address(mockUma), recovered - mockBal);
-        }
+        uint256 recovered = rb * 2;
 
         uint256 treasuryBefore = _receivable(treasury);
         uint256 reporterBefore = _receivable(reporter);
@@ -723,11 +607,10 @@ contract yPotUmaAppealTest is Test {
     }
 
     function testFuzz_umaAppeal_invalidPriceVariants_refundsHalfHalf_and_statusDependsOnPath(
-        uint256 payoutRaw,
         bool viaExpire,
         uint8 invalidKindRaw
     ) public {
-        (uint256 id, string memory desc, uint64 resTime,, uint256 rb) = _setupAppealableMarket();
+        (uint256 id,,,, uint256 rb) = _setupAppealableMarket();
 
         uint256 prin = _principal(id);
         uint256 appealBond = module.calcUmaAppealBond(prin);
@@ -736,21 +619,13 @@ contract yPotUmaAppealTest is Test {
         vm.prank(appellant);
         module.startUmaAppeal(id);
 
-        bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 2);
-
-        uint256 maxPayout = rb * 2;
-        uint256 payout = bound(payoutRaw, 0, maxPayout);
-        mockUma.setPayout(IDENTIFIER, uint256(resTime), ancillary, payout);
+        bytes memory ancillary = module.ancillaryData(id);
 
         uint8 kind = uint8(bound(uint256(invalidKindRaw), 0, 2));
         int256 invalidPrice = kind == 0 ? int256(0) : (kind == 1 ? int256(-1) : int256(3));
-        mockUma.proposePrice(IDENTIFIER, uint256(resTime), ancillary, invalidPrice);
+        mockUma.setAnswer(ancillary, invalidPrice);
 
-        uint256 recovered = payout == 0 ? maxPayout : payout;
-        uint256 mockBal = usdc.balanceOf(address(mockUma));
-        if (mockBal < recovered) {
-            usdc.mint(address(mockUma), recovered - mockBal);
-        }
+        uint256 recovered = rb * 2;
 
         uint256 treasuryBefore = _receivable(treasury);
         uint256 reporterBefore = _receivable(reporter);
@@ -788,7 +663,7 @@ contract yPotUmaAppealTest is Test {
         uint8[3] memory umaWinners = [uint8(1), uint8(2), uint8(3)];
 
         for (uint256 i; i < umaWinners.length; i++) {
-            (uint256 id, string memory desc, uint64 resTime,, uint256 rb) = _setupAppealableMarket3Outcome();
+            (uint256 id,,,, uint256 rb) = _setupAppealableMarket3Outcome();
 
             uint256 prin = _principal(id);
             uint256 appealBond = module.calcUmaAppealBond(prin);
@@ -797,10 +672,9 @@ contract yPotUmaAppealTest is Test {
             vm.prank(appellant);
             module.startUmaAppeal(id);
 
-            bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 3);
-            uint256 payout = rb * 2 - 1;
-            mockUma.setPayout(IDENTIFIER, uint256(resTime), ancillary, payout);
-            mockUma.proposePrice(IDENTIFIER, uint256(resTime), ancillary, int256(uint256(umaWinners[i])));
+            bytes memory ancillary = module.ancillaryData(id);
+            uint256 payout = rb * 2;
+            mockUma.setAnswer(ancillary, int256(uint256(umaWinners[i])));
 
             uint256 treasuryBefore = _receivable(treasury);
             uint256 reporterBefore = _receivable(reporter);
@@ -840,7 +714,7 @@ contract yPotUmaAppealTest is Test {
         uint8[3] memory umaWinners = [uint8(1), uint8(2), uint8(3)];
 
         for (uint256 i; i < umaWinners.length; i++) {
-            (uint256 id, string memory desc, uint64 resTime,, uint256 rb) = _setupAppealableMarket3Outcome();
+            (uint256 id,,,, uint256 rb) = _setupAppealableMarket3Outcome();
 
             uint256 prin = _principal(id);
             uint256 appealBond = module.calcUmaAppealBond(prin);
@@ -849,10 +723,9 @@ contract yPotUmaAppealTest is Test {
             vm.prank(appellant);
             module.startUmaAppeal(id);
 
-            bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 3);
-            uint256 payout = rb * 2 - 1;
-            mockUma.setPayout(IDENTIFIER, uint256(resTime), ancillary, payout);
-            mockUma.proposePrice(IDENTIFIER, uint256(resTime), ancillary, int256(uint256(umaWinners[i])));
+            bytes memory ancillary = module.ancillaryData(id);
+            uint256 payout = rb * 2;
+            mockUma.setAnswer(ancillary, int256(uint256(umaWinners[i])));
 
             (, uint64 umaStartedAt,,) = pot.getAppealInfo(id);
             vm.warp(uint256(umaStartedAt) + 30 days + 1);
@@ -891,49 +764,11 @@ contract yPotUmaAppealTest is Test {
         }
     }
 
-    function test_expireUmaAppeal_matrix_invalidPrice_refundHalfHalf_withRemainders() public {
-        uint256[5] memory payouts = [uint256(0), uint256(1), uint256(2), uint256(3), uint256(199e6)];
-
-        for (uint256 i; i < payouts.length; i++) {
-            (uint256 id, string memory desc, uint64 resTime,, uint256 rb) = _setupAppealableMarket();
-
-            uint256 prin = _principal(id);
-            uint256 appealBond = module.calcUmaAppealBond(prin);
-
-            uint256 appellantBefore = _receivable(appellant);
-            vm.prank(appellant);
-            module.startUmaAppeal(id);
-
-            bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 2);
-            mockUma.setPayout(IDENTIFIER, uint256(resTime), ancillary, payouts[i]);
-            mockUma.proposePrice(IDENTIFIER, uint256(resTime), ancillary, int256(0));
-
-            (, uint64 umaStartedAt,,) = pot.getAppealInfo(id);
-            vm.warp(uint256(umaStartedAt) + 30 days + 1);
-
-            uint256 reporterBefore = _receivable(reporter);
-            uint256 challengerBefore = _receivable(challenger);
-
-            module.expireUmaAppeal(id);
-
-            (,,,,,,, uint8 winner, uint8 status,,) = pot.getMkt(id);
-            assertEq(winner, 2);
-            assertEq(status, ST_RESOLVED);
-            assertEq(_receivable(appellant), appellantBefore);
-
-            uint256 recovered = payouts[i] == 0 ? rb * 2 : payouts[i];
-            uint256 half = recovered >> 1;
-            assertEq(_receivable(reporter) - reporterBefore, half);
-            assertEq(_receivable(challenger) - challengerBefore, recovered - half);
-            assertEq(appealBond, module.calcUmaAppealBond(prin));
-        }
-    }
-
     function test_settleUmaAppeal_matrix_invalidPriceValues_cancel_and_refundHalfHalf_withRemainder() public {
         int256[3] memory invalidPrices = [int256(-1), int256(0), int256(3)];
 
         for (uint256 i; i < invalidPrices.length; i++) {
-            (uint256 id, string memory desc, uint64 resTime,, uint256 rb) = _setupAppealableMarket();
+            (uint256 id,,,, uint256 rb) = _setupAppealableMarket();
 
             uint256 prin = _principal(id);
             uint256 appealBond = module.calcUmaAppealBond(prin);
@@ -942,10 +777,9 @@ contract yPotUmaAppealTest is Test {
             vm.prank(appellant);
             module.startUmaAppeal(id);
 
-            bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 2);
-            uint256 payout = rb * 2 - 1;
-            mockUma.setPayout(IDENTIFIER, uint256(resTime), ancillary, payout);
-            mockUma.proposePrice(IDENTIFIER, uint256(resTime), ancillary, invalidPrices[i]);
+            bytes memory ancillary = module.ancillaryData(id);
+            uint256 payout = rb * 2;
+            mockUma.setAnswer(ancillary, invalidPrices[i]);
 
             uint256 treasuryBefore = _receivable(treasury);
             uint256 reporterBefore = _receivable(reporter);
@@ -978,7 +812,7 @@ contract yPotUmaAppealTest is Test {
         int256[3] memory invalidPrices = [int256(-1), int256(0), int256(3)];
 
         for (uint256 i; i < invalidPrices.length; i++) {
-            (uint256 id, string memory desc, uint64 resTime,, uint256 rb) = _setupAppealableMarket();
+            (uint256 id,,,, uint256 rb) = _setupAppealableMarket();
 
             uint256 prin = _principal(id);
             uint256 appealBond = module.calcUmaAppealBond(prin);
@@ -987,10 +821,9 @@ contract yPotUmaAppealTest is Test {
             vm.prank(appellant);
             module.startUmaAppeal(id);
 
-            bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 2);
-            uint256 payout = rb * 2 - 1;
-            mockUma.setPayout(IDENTIFIER, uint256(resTime), ancillary, payout);
-            mockUma.proposePrice(IDENTIFIER, uint256(resTime), ancillary, invalidPrices[i]);
+            bytes memory ancillary = module.ancillaryData(id);
+            uint256 payout = rb * 2;
+            mockUma.setAnswer(ancillary, invalidPrices[i]);
 
             (, uint64 umaStartedAt,,) = pot.getAppealInfo(id);
             vm.warp(uint256(umaStartedAt) + UMA_STALE_TIMEOUT + 1);
@@ -1015,111 +848,13 @@ contract yPotUmaAppealTest is Test {
         }
     }
 
-    function test_settleUmaAppeal_matrix_payoutZero_recovers2xBond_routesRecoveredByWinner() public {
-        uint8[3] memory umaWinners = [uint8(1), uint8(2), uint8(3)];
-
-        for (uint256 i; i < umaWinners.length; i++) {
-            (uint256 id, string memory desc, uint64 resTime,, uint256 rb) = _setupAppealableMarket3Outcome();
-
-            uint256 prin = _principal(id);
-            uint256 appealBond = module.calcUmaAppealBond(prin);
-
-            uint256 appellantBefore = _receivable(appellant);
-            vm.prank(appellant);
-            module.startUmaAppeal(id);
-
-            bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 3);
-            mockUma.proposePrice(IDENTIFIER, uint256(resTime), ancillary, int256(uint256(umaWinners[i])));
-
-            uint256 treasuryBefore = _receivable(treasury);
-            uint256 reporterBefore = _receivable(reporter);
-            uint256 challengerBefore = _receivable(challenger);
-
-            module.settleUmaAppeal(id);
-
-            (,,,,,,, uint8 winner, uint8 status,,) = pot.getMkt(id);
-            assertEq(winner, umaWinners[i]);
-            assertEq(status, ST_RESOLVED);
-
-            uint256 recovered = rb * 2;
-
-            if (winner == 2) {
-                assertEq(_receivable(appellant), appellantBefore - appealBond);
-            } else {
-                assertEq(_receivable(appellant), appellantBefore);
-            }
-
-            uint256 expectedTreasury = winner == 2 ? appealBond : 0;
-            if (winner == 1 || winner == 2) {
-                expectedTreasury += _disputeRake(rb, recovered);
-            }
-            expectedTreasury += winner == 3 ? recovered : 0;
-            assertEq(_receivable(treasury) - treasuryBefore, expectedTreasury);
-
-            uint256 expectedReporter = winner == 1 ? recovered - _disputeRake(rb, recovered) : 0;
-            assertEq(_receivable(reporter) - reporterBefore, expectedReporter);
-
-            uint256 expectedChallenger = winner == 2 ? recovered - _disputeRake(rb, recovered) : 0;
-            assertEq(_receivable(challenger) - challengerBefore, expectedChallenger);
-        }
-    }
-
-    function testFuzz_expireUmaAppeal_withdrawOnlyPath_refundsRecoveredHalfHalf(uint256 payoutRaw) public {
-        (uint256 id, string memory desc, uint64 resTime,, uint256 rb) = _setupAppealableMarket();
-
-        uint256 prin = _principal(id);
-        uint256 appealBond = module.calcUmaAppealBond(prin);
-
-        uint256 appellantBefore = _receivable(appellant);
-        vm.prank(appellant);
-        module.startUmaAppeal(id);
-
-        bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 2);
-
-        uint256 maxPayout = rb * 2;
-        uint256 payout = bound(payoutRaw, 0, maxPayout);
-        mockUma.setPayout(IDENTIFIER, uint256(resTime), ancillary, payout);
-        mockUma.proposePrice(IDENTIFIER, uint256(resTime), ancillary, int256(0));
-
-        vm.prank(address(this));
-        adapter.settle(uint256(resTime), ancillary);
-
-        (, uint64 umaStartedAt,,) = pot.getAppealInfo(id);
-        vm.warp(uint256(umaStartedAt) + UMA_STALE_TIMEOUT + 1);
-
-        uint256 treasuryBefore = _receivable(treasury);
-        uint256 reporterBefore = _receivable(reporter);
-        uint256 challengerBefore = _receivable(challenger);
-
-        module.expireUmaAppeal(id);
-
-        (,,,,,,, uint8 winner, uint8 status,,) = pot.getMkt(id);
-        assertEq(winner, 2);
-        assertEq(status, ST_RESOLVED);
-
-        assertEq(_receivable(appellant), appellantBefore);
-        assertEq(appealBond, module.calcUmaAppealBond(prin));
-
-        uint256 recovered = payout == 0 ? maxPayout : payout;
-        uint256 half = recovered >> 1;
-        assertEq(_receivable(reporter) - reporterBefore, half);
-        assertEq(_receivable(challenger) - challengerBefore, recovered - half);
-        assertEq(_receivable(treasury), treasuryBefore);
-    }
-
     function testFuzz_expireUmaAppeal_staleTimeout_gates_and_fallsBack_when_oracleSettleReverts(uint256 dtRaw) public {
-        (uint256 id, string memory desc, uint64 resTime,, uint256 rb) = _setupAppealableMarket();
-
-        uint256 prin = _principal(id);
-        uint256 appealBond = module.calcUmaAppealBond(prin);
+        (uint256 id,,,, uint256 rb) = _setupAppealableMarket();
 
         uint256 appellantBefore = _receivable(appellant);
         vm.prank(appellant);
         module.startUmaAppeal(id);
 
-        bytes memory ancillary = _ancillary(id, desc, resTime, 2, 1, 2, 2);
-        mockUma.setPayout(IDENTIFIER, uint256(resTime), ancillary, rb);
-        mockUma.proposePrice(IDENTIFIER, uint256(resTime), ancillary, int256(1));
         mockUma.setRevertOnSettle(true);
 
         (, uint64 umaStartedAt,,) = pot.getAppealInfo(id);
@@ -1143,11 +878,11 @@ contract yPotUmaAppealTest is Test {
         assertEq(status, ST_RESOLVED);
 
         assertEq(_receivable(appellant), appellantBefore);
-        assertEq(appealBond, module.calcUmaAppealBond(prin));
 
         assertEq(_receivable(treasury), treasuryBefore);
-        assertEq(_receivable(reporter), reporterBefore);
-        assertEq(_receivable(challenger), challengerBefore);
+        // Bonds never went to UMA, so both sides get theirs back although UMA never answered.
+        assertEq(_receivable(reporter) - reporterBefore, rb);
+        assertEq(_receivable(challenger) - challengerBefore, rb);
     }
 
     // ---------------------------------------------------------------------
@@ -1304,35 +1039,5 @@ contract yPotUmaAppealTest is Test {
 
     function _principal(uint256 id) internal view returns (uint256 prin) {
         (,,,,,,,,,, prin) = pot.getMkt(id);
-    }
-
-    function _ancillary(
-        uint256 id,
-        string memory desc,
-        uint64 resTime,
-        uint8 committeeWinner,
-        uint8 reportedOutcome,
-        uint8 challengedOutcome,
-        uint8 outcomes
-    ) internal view returns (bytes memory) {
-        return abi.encodePacked(
-            "yPot market #",
-            Strings.toString(id),
-            " on chain ",
-            Strings.toString(block.chainid),
-            " | Resolution timestamp: ",
-            Strings.toString(uint256(resTime)),
-            ": ",
-            desc,
-            " | Committee winner: ",
-            Strings.toString(uint256(committeeWinner)),
-            " | Reported outcome: ",
-            Strings.toString(uint256(reportedOutcome)),
-            " | Challenged outcome: ",
-            Strings.toString(uint256(challengedOutcome)),
-            " | Valid outcomes: 1-",
-            Strings.toString(uint256(outcomes)),
-            " | Return the winning outcome number."
-        );
     }
 }

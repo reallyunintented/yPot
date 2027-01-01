@@ -19,7 +19,7 @@ import {MockUmaOptimisticOracle} from "../mocks/MockUmaOptimisticOracle.sol";
 /// - no owner/oracle privileges
 /// - no direct mock-oracle manipulation
 contract UmaAttackerSearchTest is Test {
-    bytes32 private constant IDENTIFIER = keccak256("YPOT_LOCAL");
+    bytes32 private constant IDENTIFIER = "MULTIPLE_CHOICE_QUERY";
     uint8 private constant ST_APPEALABLE = 7;
 
     MockUSDC internal usdc;
@@ -74,7 +74,7 @@ contract UmaAttackerSearchTest is Test {
         mockUma = new MockUmaOptimisticOracle();
         address[] memory requesters = new address[](1);
         requesters[0] = address(this);
-        adapter = new UmaOptimisticOracleAdapter(address(mockUma), usdc, IDENTIFIER, 0, 0, 0, requesters);
+        adapter = new UmaOptimisticOracleAdapter(address(mockUma), usdc, IDENTIFIER, requesters);
         module = new yPotUma(address(pot), address(adapter));
 
         pot.setUmaModule(address(module));

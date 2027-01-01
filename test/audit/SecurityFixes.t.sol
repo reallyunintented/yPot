@@ -5,7 +5,6 @@ import "forge-std/Test.sol";
 
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
 
 import {yPot} from "src/yPot.sol";
 import {yPotUma} from "src/yPotUma.sol";
@@ -25,7 +24,7 @@ contract SecurityFixesTest is Test {
     uint256 private constant CHALLENGE_WINDOW = 48 hours;
     uint256 private constant DISPUTE_PERIOD = 24 hours;
     uint256 private constant SWEEP_DELAY = 30 days;
-    bytes32 private constant IDENTIFIER = keccak256("YPOT_LOCAL");
+    bytes32 private constant IDENTIFIER = "MULTIPLE_CHOICE_QUERY";
 
     MockUSDC internal usdc;
     MockERC4626Vault internal yearn;
@@ -67,7 +66,7 @@ contract SecurityFixesTest is Test {
         mockUma = new MockUmaOptimisticOracle();
         address[] memory requesters = new address[](1);
         requesters[0] = address(this);
-        adapter = new UmaOptimisticOracleAdapter(address(mockUma), usdc, IDENTIFIER, 0, 0, 0, requesters);
+        adapter = new UmaOptimisticOracleAdapter(address(mockUma), usdc, IDENTIFIER, requesters);
         module = new yPotUma(address(pot), address(adapter));
         pot.setUmaModule(address(module));
         adapter.setRequester(address(module), true);
@@ -109,11 +108,7 @@ contract SecurityFixesTest is Test {
         (uint256 id,, uint64 rt) = _resolvedMarket();
 
         // Mock treasury as blacklisted: any safeTransfer to treasury will revert
-        vm.mockCallRevert(
-            address(usdc),
-            abi.encodeWithSelector(usdc.transfer.selector, treasury),
-            "blacklisted"
-        );
+        vm.mockCallRevert(address(usdc), abi.encodeWithSelector(usdc.transfer.selector, treasury), "blacklisted");
 
         // Claim should still succeed (fees go to pendingWithdrawals, not direct transfer)
         vm.prank(alice);
@@ -137,11 +132,7 @@ contract SecurityFixesTest is Test {
         (,,,,, uint64 resolved,,,,,) = pot.getMkt(id);
         vm.warp(uint256(resolved) + DISPUTE_PERIOD + SWEEP_DELAY + 1);
 
-        vm.mockCallRevert(
-            address(usdc),
-            abi.encodeWithSelector(usdc.transfer.selector, treasury),
-            "blacklisted"
-        );
+        vm.mockCallRevert(address(usdc), abi.encodeWithSelector(usdc.transfer.selector, treasury), "blacklisted");
 
         uint256 treasuryBefore = usdc.balanceOf(treasury);
         uint256 pendingBefore = pot.pendingWithdrawals(treasury);
@@ -162,11 +153,7 @@ contract SecurityFixesTest is Test {
         uint256 excessShares = wrapper.deposit(assetsIn, address(this));
         wrapper.transfer(address(pot), excessShares);
 
-        vm.mockCallRevert(
-            address(usdc),
-            abi.encodeWithSelector(usdc.transfer.selector, treasury),
-            "blacklisted"
-        );
+        vm.mockCallRevert(address(usdc), abi.encodeWithSelector(usdc.transfer.selector, treasury), "blacklisted");
 
         uint256 treasuryBefore = usdc.balanceOf(treasury);
         uint256 pendingBefore = pot.pendingWithdrawals(treasury);
@@ -232,7 +219,7 @@ contract SecurityFixesTest is Test {
         (uint256 id, uint64 dl, uint64 rt) = _challengedMarket();
 
         // Don't resolve dispute — let it expire
-        (, , , uint64 reportedAt,,,,) = pot.getReport(id);
+        (,,, uint64 reportedAt,,,,) = pot.getReport(id);
         vm.warp(uint256(reportedAt) + CHALLENGE_WINDOW + 7 days + 1);
         pot.expireChallenge(id);
 
@@ -252,15 +239,12 @@ contract SecurityFixesTest is Test {
         vm.prank(appellant);
         module.startUmaAppeal(id);
 
-        (string memory desc,,,, uint64 resTime,,,,,,) = pot.getMkt(id);
-        bytes memory ancillary = _appealAncillary(id, desc, resTime, 2, 1, 2, 2);
+        bytes memory ancillary = module.ancillaryData(id);
 
-        mockUma.proposePrice(IDENTIFIER, uint256(resTime), ancillary, int256(1));
+        mockUma.setAnswer(ancillary, int256(1));
 
         vm.mockCallRevert(
-            address(usdc),
-            abi.encodeWithSelector(usdc.transferFrom.selector, address(pot), reporter),
-            "blacklisted"
+            address(usdc), abi.encodeWithSelector(usdc.transferFrom.selector, address(pot), reporter), "blacklisted"
         );
 
         uint256 reporterPendingBefore = pot.pendingWithdrawals(reporter);
@@ -612,35 +596,5 @@ contract SecurityFixesTest is Test {
         // Only oracle0 votes (1 of 2 needed for quorum)
         vm.prank(oracle0);
         pot.resolveDispute(id, 1);
-    }
-
-    function _appealAncillary(
-        uint256 id,
-        string memory desc,
-        uint64 resTime,
-        uint8 committeeWinner,
-        uint8 reportedOutcome,
-        uint8 challengedOutcome,
-        uint8 outcomes
-    ) internal view returns (bytes memory) {
-        return abi.encodePacked(
-            "yPot market #",
-            Strings.toString(id),
-            " on chain ",
-            Strings.toString(block.chainid),
-            " | Resolution timestamp: ",
-            Strings.toString(uint256(resTime)),
-            ": ",
-            desc,
-            " | Committee winner: ",
-            Strings.toString(uint256(committeeWinner)),
-            " | Reported outcome: ",
-            Strings.toString(uint256(reportedOutcome)),
-            " | Challenged outcome: ",
-            Strings.toString(uint256(challengedOutcome)),
-            " | Valid outcomes: 1-",
-            Strings.toString(uint256(outcomes)),
-            " | Return the winning outcome number."
-        );
     }
 }

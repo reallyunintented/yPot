@@ -31,7 +31,8 @@ contract PostDeployChecks is Script {
         if (uma != address(0)) {
             UmaOptimisticOracleAdapter a = UmaOptimisticOracleAdapter(uma);
             require(address(a.currency()) != address(0), "uma currency zero");
-            require(a.identifier() != bytes32(0), "uma identifier zero");
+            require(a.identifier() == "MULTIPLE_CHOICE_QUERY", "uma identifier is not MULTIPLE_CHOICE_QUERY");
+            console2.log("UMA fee an appellant pays up front (half is returned):", a.escalationCost());
             console2.log("UMA adapter ok:", uma);
         }
     }

@@ -93,27 +93,34 @@ Multisig (Owner)
 
 ### UMA Optimistic Oracle (optional dispute backstop)
 
-> **Not working yet: do not enable.** `UmaOptimisticOracleAdapter` does not match UMA's deployed Optimistic Oracle V2. Run against local forks of Ethereum and Base, `startUmaAppeal()` reverts, so the committee decision is final. Known problems:
-> - UMA's propose and dispute functions take a `requester` address that the adapter does not pass.
-> - UMA's `settle(address,...)` returns the payout, not the answer. The adapter would read it as the winning outcome.
-> - UMA adds a final fee to each bond (250 USDC per side when checked). yPot only sends the bonds.
->
-> `test/yPotUmaFork.t.sol` covers this, but passes without testing anything unless `FORK_RPC_URL` and `FORK_UMA_OO` are set.
+> Works with UMA's **Optimistic Oracle V2** only. `test/yPotUmaFork.t.sol` runs appeals on UMA's deployed contracts in a local fork of Base. Only the voters' answer is simulated there; no appeal has gone through a real UMA vote yet.
+
+| Chain | `OptimisticOracleV2` | Currency |
+| --- | --- | --- |
+| Base | `0x880d041D67aaB3B062995d11d4aD9c1018A3b02f` | USDC `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913` |
+| Ethereum | `0xA0Ae6609447e57a42c51B50EAe921D701823FFAe` | USDC `0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48` |
+
+Before deploying, check the addresses against UMA's own list and run the fork tests against your chain:
+
+```bash
+FORK_RPC_URL=https://mainnet.base.org FORK_REQUIRED=true forge test --match-path test/yPotUmaFork.t.sol
+```
 
 yPot supports an optional UMA **appeal** path (after committee resolution) via the external UMA module `yPotUma`:
 
 - `startUmaAppeal(id)`
 - `settleUmaAppeal(id)`
 - `expireUmaAppeal(id)`
+- `reclaimUmaFee(id)` (after an expired appeal, once UMA has answered)
 
 Notes:
 * This is not “free decentralization”: it adds operational complexity and can increase dispute cost/latency.
-* Deployers must choose a UMA identifier/currency pair supported on their chain.
+* The identifier must be `MULTIPLE_CHOICE_QUERY`, because `yPotUma` writes its questions in that format. The currency must be on UMA's collateral whitelist.
 * UMA escalation is only possible after a dispute was challenged and the committee reached quorum (market enters the appeal window).
 * The appeal window is fixed at **48 hours** after committee quorum.
 * `startUmaAppeal()` requires an appeal bond based on market principal: `max(50 USDC, 5% of principal)` (see `calcUmaAppealBond(id)`). If the appeal overturns the committee decision (or UMA stalls and the protocol falls back), this bond is refunded; otherwise it is sent to `treasury`.
-* In this repo’s implementation, `startUmaAppeal()` funds UMA using the existing **reporter + challenger bonds** already held by yPot (it transfers them into the adapter just-in-time). The adapter does not need to be pre-funded for the dispute bond.
-* yPot uses the adapter’s per-request flow with **reward = 0**.
+* The appellant also pays UMA's fee: `umaOracle.escalationCost()`, 500 USDC at the time of writing (UMA sets it). Half comes back when UMA answers; the other half is UMA's. The appellant must approve the appeal bond **plus** this amount to `yPotUma`.
+* The reporter and challenger bonds wait in `yPotUma` during the vote. They never go to UMA, which would burn half of one.
 * UMA ancillary data includes the market `desc` and basic metadata. For the exact string format, see `docs/UMA_ANCILLARY.md`.
 
 ### Practical note: multisigs vs oracle addresses

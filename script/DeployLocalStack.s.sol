@@ -57,7 +57,7 @@ contract DeployLocalStack is Script {
             address[] memory requesters = new address[](1);
             requesters[0] = vm.addr(deployerPk); // will add UMA module as requester post-deploy
             UmaOptimisticOracleAdapter adapter =
-                new UmaOptimisticOracleAdapter(address(mockUma), usdc, keccak256("YPOT_LOCAL"), 0, 0, 0, requesters);
+                new UmaOptimisticOracleAdapter(address(mockUma), usdc, "MULTIPLE_CHOICE_QUERY", requesters);
             umaAdapter = address(adapter);
         }
 
